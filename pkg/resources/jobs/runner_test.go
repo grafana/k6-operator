@@ -126,7 +126,7 @@ func defaultExpectedJob(script *types.Script) *batchv1.Job {
 						Image:           "grafana/k6:latest",
 						ImagePullPolicy: "",
 						Name:            "k6",
-						Command:         []string{"k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565", "--paused", "--tag", "instance_id=1", "--tag", "testrun_name=test"},
+						Command:         []string{"k6", "run", "--quiet", "/test/test.js", "-a=0.0.0.0:6565", "--paused", "--tag", "instance_id=1", "--tag", "testrun_name=test"},
 						Env:             []corev1.EnvVar{},
 						Resources:       corev1.ResourceRequirements{},
 						VolumeMounts:    script.VolumeMount(),
@@ -212,7 +212,7 @@ func Test_NewRunnerJob(t *testing.T) {
 			},
 			setupExpectedJob: func(j *batchv1.Job) {
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"k6", "run", "/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"k6", "run", "/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 			},
@@ -224,7 +224,7 @@ func Test_NewRunnerJob(t *testing.T) {
 			},
 			setupExpectedJob: func(j *batchv1.Job) {
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565",
+					"k6", "run", "--quiet", "/test/test.js", "-a=0.0.0.0:6565",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 			},
@@ -236,7 +236,7 @@ func Test_NewRunnerJob(t *testing.T) {
 			},
 			setupExpectedJob: func(j *batchv1.Job) {
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"k6", "run", "--quiet", "--cool-thing", "/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"k6", "run", "--quiet", "--cool-thing", "/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 			},
@@ -250,7 +250,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				j.Spec.Template.Spec.Containers[0].Command = []string{
 					"k6", "run", "--quiet",
 					"--tag", "note=hello world", "-e", `QUOTED="value"`, "-e", "PRICE=$$100",
-					"/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 			},
@@ -262,7 +262,7 @@ func Test_NewRunnerJob(t *testing.T) {
 			},
 			setupExpectedJob: func(j *batchv1.Job) {
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"scuttle", "k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"scuttle", "k6", "run", "--quiet", "/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 				j.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{
@@ -285,7 +285,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				j.Labels = defaultLabels()
 				j.Spec.Template.Labels = defaultLabels()
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"k6", "run", "--quiet", "--out", "cloud", "/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"k6", "run", "--quiet", "--out", "cloud", "/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 				j.Spec.Template.Spec.Containers[0].Env = append(aggregationEnvVars,
@@ -308,7 +308,7 @@ func Test_NewRunnerJob(t *testing.T) {
 			setupExpectedJob: func(j *batchv1.Job) {
 				localScript := localFileScript()
 				j.Spec.Template.Spec.Containers[0].Command = localScript.UpdateCommand([]string{
-					"k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565",
+					"k6", "run", "--quiet", "/test/test.js", "-a=0.0.0.0:6565",
 					"--paused", "--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}, true)
 				j.Spec.Template.Spec.Containers[0].VolumeMounts = localScript.VolumeMount()
@@ -326,7 +326,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				localScript := localFileScript()
 				j.Spec.Template.Spec.Containers[0].Command = localScript.UpdateCommand([]string{
 					"k6", "run", "--quiet", "--tag", "note=hello world",
-					"/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}, false)
 				j.Spec.Template.Spec.Containers[0].VolumeMounts = localScript.VolumeMount()
@@ -345,7 +345,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				localScript := localFileScript()
 				j.Spec.Template.Spec.Containers[0].Command = localScript.UpdateCommand([]string{
 					"scuttle", "k6", "run", "--quiet", "--tag", "note=hello world",
-					"/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}, false)
 				j.Spec.Template.Spec.Containers[0].VolumeMounts = localScript.VolumeMount()
@@ -477,7 +477,7 @@ func Test_NewRunnerJob(t *testing.T) {
 					"k6", "run", "--quiet",
 					"--execution-segment=0:1/3",
 					"--execution-segment-sequence=0,1/3,2/3,1",
-					"/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 				}
 			},
@@ -510,7 +510,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				j.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullNever
 				j.Spec.Template.Spec.Containers[0].EnvFrom = envFromConfigMap("env")
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"k6", "run", "--quiet", "/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 					"--no-setup", "--no-teardown", "--linger",
 					"-e", "K6_CLOUDRUN_INSTANCE_ID=1",
@@ -549,7 +549,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				j.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullNever
 				j.Spec.Template.Spec.Containers[0].EnvFrom = envFromConfigMap("env")
 				j.Spec.Template.Spec.Containers[0].Command = []string{
-					"k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565", "--paused",
+					"k6", "run", "--quiet", "/test/test.js", "-a=0.0.0.0:6565", "--paused",
 					"--tag", "instance_id=1", "--tag", "testrun_name=test",
 					"--no-setup", "--no-teardown", "--linger",
 					"-e", "K6_CLOUDRUN_INSTANCE_ID=1",
