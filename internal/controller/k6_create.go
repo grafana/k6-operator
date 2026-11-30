@@ -121,7 +121,7 @@ func launchTest(ctx context.Context, k6 *v1alpha1.TestRun, index int, log logr.L
 		return err
 	}
 
-	if created, err := createIfNotExists(ctx, r.Client, job); err != nil {
+	if created, err := createIfNotExists(ctx, r.Client, job, k6); err != nil {
 		log.Error(err, "Failed to launch k6 test")
 		return err
 	} else if !created {
@@ -138,7 +138,7 @@ func launchTest(ctx context.Context, k6 *v1alpha1.TestRun, index int, log logr.L
 		return err
 	}
 
-	if created, err := createIfNotExists(ctx, r.Client, service); err != nil {
+	if created, err := createIfNotExists(ctx, r.Client, service, k6); err != nil {
 		log.Error(err, "Failed to launch k6 test services")
 		return err
 	} else if !created {

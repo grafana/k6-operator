@@ -63,7 +63,7 @@ func TestCreateIfNotExistsService(t *testing.T) {
 	t.Run("creates a missing service", func(t *testing.T) {
 		k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		created, err := createIfNotExists(context.Background(), k8sClient, service.DeepCopy())
+		created, err := createIfNotExists(context.Background(), k8sClient, service.DeepCopy(), nil)
 
 		require.NoError(t, err)
 		require.True(t, created)
@@ -73,7 +73,7 @@ func TestCreateIfNotExistsService(t *testing.T) {
 	t.Run("keeps an existing service", func(t *testing.T) {
 		k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(service.DeepCopy()).Build()
 
-		created, err := createIfNotExists(context.Background(), k8sClient, service.DeepCopy())
+		created, err := createIfNotExists(context.Background(), k8sClient, service.DeepCopy(), nil)
 
 		require.NoError(t, err)
 		require.False(t, created)

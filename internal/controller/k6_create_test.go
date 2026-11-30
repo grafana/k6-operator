@@ -67,4 +67,17 @@ func TestCreateJobSpecsExistingRunnerJob(t *testing.T) {
 		require.Error(t, err)
 		require.True(t, apierrors.IsNotFound(r.Get(context.Background(), serviceKey, &corev1.Service{})))
 	})
+
+	t.Run("does not adopt a later runner job that belongs to something else", func(t *testing.T) {
+		tr := newTestRun()
+		tr.Spec.Parallelism = 2
+		leftover := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "test-2", Namespace: "default"}}
+		r := &TestRunReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(leftover).Build(), Scheme: scheme}
+
+		_, _, err := createJobSpecs(context.Background(), logr.Discard(), tr, r, sti)
+
+		require.Error(t, err)
+		secondService := types.NamespacedName{Name: "test-service-2", Namespace: "default"}
+		require.True(t, apierrors.IsNotFound(r.Get(context.Background(), secondService, &corev1.Service{})))
+	})
 }
