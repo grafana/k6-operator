@@ -14,9 +14,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestCreateJobSpecsExistingRunnerJob(t *testing.T) {
@@ -79,5 +82,35 @@ func TestCreateJobSpecsExistingRunnerJob(t *testing.T) {
 		require.Error(t, err)
 		secondService := types.NamespacedName{Name: "test-service-2", Namespace: "default"}
 		require.True(t, apierrors.IsNotFound(r.Get(context.Background(), secondService, &corev1.Service{})))
+	})
+
+	t.Run("waits and then resumes when a stale read misses its own job", func(t *testing.T) {
+		tr, job := newTestRun(), runnerJob()
+		require.NoError(t, ctrl.SetControllerReference(tr, job, scheme))
+		// The first two reads of the job miss, as a lagging cache would:
+		// once in the guard and once in the helper before Create.
+		misses := 2
+		k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isJob := obj.(*batchv1.Job); isJob && misses > 0 {
+					misses--
+					return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+		r := &TestRunReconciler{Client: k8sClient, Scheme: scheme}
+
+		// First pass: the job turns out to exist, ownership unknown. No error, look again.
+		res, recheck, err := createJobSpecs(context.Background(), logr.Discard(), tr, r, sti)
+		require.NoError(t, err)
+		require.True(t, recheck)
+		require.Equal(t, time.Second, res.RequeueAfter)
+
+		// Second pass: the read works, the job is ours, creation resumes.
+		_, recheck, err = createJobSpecs(context.Background(), logr.Discard(), tr, r, sti)
+		require.NoError(t, err)
+		require.False(t, recheck)
+		require.NoError(t, r.Get(context.Background(), serviceKey, &corev1.Service{}))
 	})
 }

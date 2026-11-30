@@ -94,6 +94,11 @@ func createJobSpecs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, 
 
 	for i := 1; i <= int(k6.GetSpec().Parallelism); i++ {
 		if err := launchTest(ctx, k6, i, log, r, sti); err != nil {
+			if errors.IsAlreadyExists(err) {
+				// The object exists but the cache has not caught up, so its
+				// owner cannot be checked yet. Look again shortly.
+				return ctrl.Result{RequeueAfter: time.Second}, true, nil
+			}
 			return ctrl.Result{}, false, err
 		}
 	}
