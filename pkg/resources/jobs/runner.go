@@ -52,7 +52,7 @@ func NewRunnerJob(tr *v1alpha1.TestRun, index int, sti *cloud.SecretTokenInfo) (
 	command = append(
 		command,
 		script.FullName(),
-		"--address=0.0.0.0:6565")
+		"-a=0.0.0.0:6565")
 
 	paused := true
 	if tr.GetSpec().Paused != "" {
