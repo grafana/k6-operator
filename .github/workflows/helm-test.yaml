@@ -35,7 +35,7 @@ jobs:
         # this is v4.3.0
         uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112
         with:
-          version: v3.22.0
+          version: v3.22.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
