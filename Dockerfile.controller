@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 WORKDIR /workspace
 # Copy the Go Modules manifests
@@ -16,8 +16,9 @@ COPY internal/controller/ internal/controller/
 COPY pkg/ pkg/
 
 
-# Build
-RUN CGO_ENABLED=0 GOOS=linux go build -a -o manager cmd/main.go
+# Cross-compile for the target platform.
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -a -o manager cmd/main.go
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
