@@ -136,7 +136,7 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 		// ResumeRunners already retries each runner. If it still fails, some
 		// runners may have started: a retry from here would wait for all
 		// runner pods to be running again, which never happens once the
-		// resumed ones finish. Fail the test run instead.
+		// resumed ones finish. Stop the runners and fail the test run instead.
 		if err = testrun.ResumeRunners(ctx, hostnames); err != nil {
 			// A cancelled reconcile (e.g. operator shutdown) says nothing
 			// about the runners: retry instead of aborting the test.
@@ -146,6 +146,12 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 
 			log.Error(err, "Failed to resume runners")
 			sendCloudError(ctx, log, k6, cloudClient, cloud.K6OperatorStartError, fmt.Sprintf("Failed to resume runners: %v", err))
+
+			// The resumed runners would keep running the test, and the others
+			// would wait paused until the TestRun is deleted: stop all of them.
+			if stopErr := testrun.StopRunners(ctx, hostnames); stopErr != nil {
+				log.Error(stopErr, "Failed to stop runners")
+			}
 
 			log.Info("Changing stage of TestRun status to error")
 			k6.GetStatus().Stage = "error"

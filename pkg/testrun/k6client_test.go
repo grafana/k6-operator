@@ -52,6 +52,7 @@ type fakeRunner struct {
 	inFlight     *atomic.Int32
 	maxSeen      *atomic.Int32
 	got          atomic.Pointer[types.StatusAPIRequest]
+	stopped      atomic.Bool
 }
 
 func newFakeRunner(t *testing.T, failures int32) *fakeRunner {
@@ -93,6 +94,12 @@ func newFakeRunner(t *testing.T, failures int32) *fakeRunner {
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"errors":[{"detail":"bad body"}]}`))
+				return
+			}
+			if body.Data.Attributes.Stopped {
+				// like k6, accept a stop request whether the runner is paused or not
+				r.stopped.Store(true)
+				_, _ = w.Write([]byte(`{}`))
 				return
 			}
 			if !r.paused.Load() {
@@ -345,4 +352,78 @@ func Test_resumeRunners_CancelledContext(t *testing.T) {
 	err := resumeRunners(ctx, []string{r.addr()}, testStatusOptions)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.True(t, r.paused.Load())
+}
+
+func Test_stopRunners_AllRunners(t *testing.T) {
+	var (
+		runners []*fakeRunner
+		addrs   []string
+	)
+	inFlight, maxSeen := &atomic.Int32{}, &atomic.Int32{}
+	for i := range 5 {
+		r := newFakeRunner(t, 0)
+		r.inFlight, r.maxSeen = inFlight, maxSeen
+		// both runners that run the test and runners that still wait paused
+		r.paused.Store(i%2 == 0)
+		runners = append(runners, r)
+		addrs = append(addrs, r.addr())
+	}
+
+	err := stopRunners(context.Background(), addrs, testStatusOptions)
+	require.NoError(t, err)
+
+	for _, r := range runners {
+		assert.True(t, r.stopped.Load())
+		assert.Equal(t, int32(1), r.patches.Load())
+		assert.Equal(t, int32(0), r.gets.Load(), "stopping doesn't depend on the status")
+	}
+	assert.LessOrEqual(t, maxSeen.Load(), int32(testStatusOptions.concurrency))
+}
+
+func Test_stopRunners_RetriesNetworkFailure(t *testing.T) {
+	r := newFakeRunner(t, 2)
+	r.fail = dropConnection
+
+	err := stopRunners(context.Background(), []string{r.addr()}, testStatusOptions)
+	require.NoError(t, err)
+	assert.True(t, r.stopped.Load())
+	assert.Equal(t, int32(3), r.patches.Load())
+}
+
+func Test_stopRunners_StopsOthersAfterFailure(t *testing.T) {
+	broken := newFakeRunner(t, -1)
+	broken.fail = dropConnection
+	addrs := []string{broken.addr()}
+	var others []*fakeRunner
+	for range 3 {
+		r := newFakeRunner(t, 0)
+		others = append(others, r)
+		addrs = append(addrs, r.addr())
+	}
+	opts := testStatusOptions
+	opts.concurrency = 1
+
+	err := stopRunners(context.Background(), addrs, opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), broken.addr())
+	assert.Equal(t, int32(1+opts.retries), broken.patches.Load())
+	for _, r := range others {
+		assert.NotContains(t, err.Error(), r.addr())
+		assert.True(t, r.stopped.Load(), "runners after the failed one must be stopped too")
+	}
+}
+
+func Test_stopRunners_NoHost(t *testing.T) {
+	err := stopRunners(context.Background(), []string{}, testStatusOptions)
+	assert.NoError(t, err)
+}
+
+func Test_stopRunners_CancelledContext(t *testing.T) {
+	r := newFakeRunner(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := stopRunners(ctx, []string{r.addr()}, testStatusOptions)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, int32(0), r.patches.Load())
 }

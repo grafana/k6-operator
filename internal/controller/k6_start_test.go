@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -134,43 +136,80 @@ func addRunnerPods(t *testing.T, c client.Client, tr *v1alpha1.TestRun, ready co
 
 // Runs serially because stubRunnerHTTP replaces the default transport.
 func TestStartJobsBuiltinStarterFailsTestRunWhenResumeFails(t *testing.T) {
-	ctx := context.Background()
-
-	var patches atomic.Int32
-	stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPatch {
-			patches.Add(1)
-			// an error response from k6 itself, which is not retried
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
-			return
-		}
-		writeRunnerStatus(w, true)
-	})
-
-	r, tr := runnerTestReconciler(t, 2)
-	tr.Status.Stage = "created"
-	v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
-	v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
-	addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
-
-	res, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
-	if err != nil {
-		t.Fatalf("err = %v, want nil: a retry would wait for runner pods that may have finished", err)
-	}
-	if res != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue", res)
-	}
-	if patches.Load() == 0 {
-		t.Error("runners were not resumed")
+	tests := []struct {
+		name      string
+		stopFails bool
+	}{
+		{name: "runners are stopped"},
+		// the test run fails all the same
+		{name: "runners can't be stopped", stopFails: true},
 	}
 
-	got := &v1alpha1.TestRun{}
-	if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Stage != "error" {
-		t.Errorf("stage = %q, want error", got.Status.Stage)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			var (
+				mu      sync.Mutex
+				resumes int
+				stops   = map[string]bool{}
+			)
+			stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPatch {
+					writeRunnerStatus(w, true)
+					return
+				}
+
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), `"stopped":true`) {
+					stops[r.URL.Host] = true
+					if tt.stopFails {
+						w.WriteHeader(http.StatusInternalServerError)
+						_, _ = w.Write([]byte(`{"errors":[{"title":"injected failure"}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+
+				resumes++
+				// an error response from k6 itself, which is not retried
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
+			})
+
+			r, tr := runnerTestReconciler(t, 2)
+			tr.Status.Stage = "created"
+			v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
+			v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
+			addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
+
+			res, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
+			if err != nil {
+				t.Fatalf("err = %v, want nil: a retry would wait for runner pods that may have finished", err)
+			}
+			if res != (ctrl.Result{}) {
+				t.Errorf("result = %+v, want no requeue", res)
+			}
+			if resumes == 0 {
+				t.Error("runners were not resumed")
+			}
+			// all runners, not only the one that failed: the others may have
+			// been resumed, or may wait paused
+			if len(stops) != int(tr.Spec.Parallelism) {
+				t.Errorf("stopped runners = %d, want %d", len(stops), tr.Spec.Parallelism)
+			}
+
+			got := &v1alpha1.TestRun{}
+			if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Stage != "error" {
+				t.Errorf("stage = %q, want error", got.Status.Stage)
+			}
+		})
 	}
 }
 
