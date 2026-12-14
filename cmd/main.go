@@ -24,12 +24,15 @@ import (
 	controllers "github.com/grafana/k6-operator/internal/controller"
 	"github.com/grafana/k6-operator/pkg/plz"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -81,24 +84,7 @@ func main() {
 		LeaderElectionID:           "fcdfce80.io",
 		LeaderElectionResourceLock: "leases",
 		HealthProbeBindAddress:     healthAddr,
-	}
-
-	if watchNamespaces, multiNamespaced := getWatchNamespaces(); multiNamespaced {
-		defaultNamespaces := make(map[string]cache.Config, len(watchNamespaces))
-		for _, ns := range watchNamespaces {
-			defaultNamespaces[ns] = cache.Config{}
-		}
-		mgrOpts.Cache = cache.Options{
-			DefaultNamespaces: defaultNamespaces,
-		}
-		setupLog.Info("WATCH_NAMESPACES is configured, WATCH_NAMESPACE will be ignored", "ns", watchNamespaces)
-	} else if watchNamespace, namespaced := getWatchNamespace(); namespaced {
-		mgrOpts.Cache = cache.Options{
-			DefaultNamespaces: map[string]cache.Config{
-				watchNamespace: {},
-			},
-		}
-		setupLog.Info("WATCH_NAMESPACE is configured", "ns", watchNamespace)
+		Cache:                      managerCacheOptions(),
 	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
@@ -137,6 +123,29 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+func managerCacheOptions() cache.Options {
+	podSelector, err := labels.Parse(controllers.K6CRLabel)
+	utilruntime.Must(err)
+
+	// Filter the Pod informer at the API server so unrelated Pods never enter the cache.
+	opts := cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Pod{}: {Label: podSelector},
+		},
+	}
+	if watchNamespaces, multiNamespaced := getWatchNamespaces(); multiNamespaced {
+		opts.DefaultNamespaces = make(map[string]cache.Config, len(watchNamespaces))
+		for _, ns := range watchNamespaces {
+			opts.DefaultNamespaces[ns] = cache.Config{}
+		}
+		setupLog.Info("WATCH_NAMESPACES is configured, WATCH_NAMESPACE will be ignored", "ns", watchNamespaces)
+	} else if watchNamespace, namespaced := getWatchNamespace(); namespaced {
+		opts.DefaultNamespaces = map[string]cache.Config{watchNamespace: {}}
+		setupLog.Info("WATCH_NAMESPACE is configured", "ns", watchNamespace)
+	}
+	return opts
 }
 
 func getWatchNamespace() (string, bool) {
