@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestPodReadySince(t *testing.T) {
@@ -185,6 +186,15 @@ func TestStartJobsBuiltinStarterFailsTestRunWhenResumeFails(t *testing.T) {
 			v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
 			v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
 			addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
+			// UpdateStatus re-fetches the test run: store the stage it starts from
+			stored := &v1alpha1.TestRun{}
+			if err := r.Get(ctx, tr.NamespacedName(), stored); err != nil {
+				t.Fatal(err)
+			}
+			stored.Status = *tr.Status.DeepCopy()
+			if err := r.Status().Update(ctx, stored); err != nil {
+				t.Fatal(err)
+			}
 
 			res, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
 			if err != nil {
@@ -208,6 +218,104 @@ func TestStartJobsBuiltinStarterFailsTestRunWhenResumeFails(t *testing.T) {
 			}
 			if got.Status.Stage != "error" {
 				t.Errorf("stage = %q, want error", got.Status.Stage)
+			}
+		})
+	}
+}
+
+// Runs serially because stubRunnerHTTP replaces the default transport.
+func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) {
+	tests := []struct {
+		name string
+		// failures is the number of status patches to fail; -1 fails all of them.
+		failures int
+		// committed makes a failed patch take effect, like a lost response.
+		committed bool
+		wantErr   bool
+		wantStage v1alpha1.Stage
+	}{
+		{name: "update is retried", failures: 1, wantStage: "error"},
+		{name: "response of the update is lost", failures: 1, committed: true, wantStage: "error"},
+		// the runners are stopped all the same: the test must not keep running
+		// because the stage couldn't be stored
+		{name: "update keeps failing", failures: -1, wantErr: true, wantStage: "created"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			var (
+				mu    sync.Mutex
+				stops int
+			)
+			stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPatch {
+					writeRunnerStatus(w, true)
+					return
+				}
+
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), `"stopped":true`) {
+					stops++
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+
+				// an error response from k6 itself, which is not retried
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
+			})
+
+			r, tr := runnerTestReconciler(t, 2)
+			tr.Status.Stage = "created"
+			v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
+			v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
+			addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
+			// UpdateStatus re-fetches the test run: store the stage it starts from
+			stored := &v1alpha1.TestRun{}
+			if err := r.Get(ctx, tr.NamespacedName(), stored); err != nil {
+				t.Fatal(err)
+			}
+			stored.Status = *tr.Status.DeepCopy()
+			if err := r.Status().Update(ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+
+			failures := tt.failures
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if failures == 0 {
+						return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+					}
+					if failures > 0 {
+						failures--
+					}
+					if tt.committed {
+						if err := c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...); err != nil {
+							return err
+						}
+					}
+					return errors.New("injected status failure")
+				},
+			})
+
+			_, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, want error: %t", err, tt.wantErr)
+			}
+			if stops != int(tr.Spec.Parallelism) {
+				t.Errorf("stop requests = %d, want %d", stops, tr.Spec.Parallelism)
+			}
+
+			got := &v1alpha1.TestRun{}
+			if err := r.Get(ctx, tr.NamespacedName(), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Stage != tt.wantStage {
+				t.Errorf("stage = %q, want %q", got.Status.Stage, tt.wantStage)
 			}
 		})
 	}
