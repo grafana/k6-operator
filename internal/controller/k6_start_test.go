@@ -231,19 +231,21 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 		failures int
 		// committed makes a failed patch take effect, like a lost response.
 		committed bool
+		// cancelled cancels the reconcile with the failed patch.
+		cancelled bool
 		wantErr   bool
 		wantStage v1alpha1.Stage
 	}{
 		{name: "update is retried", failures: 1, wantStage: "error"},
 		{name: "response of the update is lost", failures: 1, committed: true, wantStage: "error"},
-		// the runners are stopped all the same: the test must not keep running
-		// because the stage couldn't be stored
 		{name: "update keeps failing", failures: -1, wantErr: true, wantStage: "created"},
+		{name: "reconcile is cancelled after the update", failures: 1, committed: true, cancelled: true, wantErr: true, wantStage: "error"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
 			var (
 				mu    sync.Mutex
@@ -298,6 +300,10 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 							return err
 						}
 					}
+					if tt.cancelled {
+						cancel()
+						return ctx.Err()
+					}
 					return errors.New("injected status failure")
 				},
 			})
@@ -311,7 +317,7 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 			}
 
 			got := &v1alpha1.TestRun{}
-			if err := r.Get(ctx, tr.NamespacedName(), got); err != nil {
+			if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
 				t.Fatal(err)
 			}
 			if got.Status.Stage != tt.wantStage {

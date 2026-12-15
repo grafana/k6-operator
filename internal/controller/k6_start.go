@@ -148,25 +148,21 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 			log.Error(err, "Failed to resume runners")
 			sendCloudError(ctx, log, k6, cloudClient, cloud.K6OperatorStartError, fmt.Sprintf("Failed to resume runners: %v", err))
 
-			// Once the runners are stopped, their pods are no longer ready and
-			// a reconcile never gets back here, so the update is retried in
-			// place. After a lost response, a retry either finds the stage
-			// already stored or patches it again: both succeed.
-			log.Info("Changing stage of TestRun status to error")
-			k6.GetStatus().Stage = "error"
-			updateErr := retry.OnError(retry.DefaultBackoff, func(error) bool { return ctx.Err() == nil }, func() error {
-				_, err := r.UpdateStatus(ctx, k6, log)
-				return err
-			})
-
-			// The resumed runners would keep running the test, and the others
-			// would wait paused until the TestRun is deleted: stop all of them,
-			// even if storing the stage failed. Stopping the test matters more
-			// than the stage, which may then stay created.
+			// Stop all runners, resumed or paused, before storing the stage:
+			// nothing stops them once the test run is in the error stage.
 			if stopErr := testrun.StopRunners(ctx, hostnames); stopErr != nil {
 				log.Error(stopErr, "Failed to stop runners")
 			}
-			return ctrl.Result{}, updateErr
+
+			// Stopped runner pods are no longer ready, so a requeue wouldn't
+			// get back here: retry the update in place.
+			log.Info("Changing stage of TestRun status to error")
+			k6.GetStatus().Stage = "error"
+			err = retry.OnError(retry.DefaultBackoff, func(error) bool { return ctx.Err() == nil }, func() error {
+				_, err := r.UpdateStatus(ctx, k6, log)
+				return err
+			})
+			return ctrl.Result{}, err
 		}
 
 		log.Info("Resumed all runners")
