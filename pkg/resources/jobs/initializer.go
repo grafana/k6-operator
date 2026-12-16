@@ -71,7 +71,17 @@ func NewInitializerJob(k6 *v1alpha1.TestRun, archiveArgs []string) (*batchv1.Job
 	command := append(istioCommand,
 		newInitializerCommand(scriptName, archiveName, k6.GetSpec().Initializer.Env, archiveArgs, k6.GetSpec().NeedsShellCmd())...)
 
-	env := append(newIstioEnvVar(k6.GetSpec().Scuttle, istioEnabled), k6.GetSpec().Initializer.Env...)
+	// The initializer has no instance index of its own, but instanceIDEnvVar is
+	// still defined on the container so that kubelet expands a $(INSTANCE_ID)
+	// reference in user-supplied arguments before the shell sees it; otherwise the
+	// shell reads it as a command substitution and pollutes the initializer log.
+	// NOTE: deliberately not passed to newInitializerCommand above, so that no
+	// extra -e flag is added to the k6 archive call.
+	env := append(newIstioEnvVar(k6.GetSpec().Scuttle, istioEnabled), corev1.EnvVar{
+		Name:  instanceIDEnvVar,
+		Value: initializerInstanceID,
+	})
+	env = append(env, k6.GetSpec().Initializer.Env...)
 
 	volumes := script.Volume()
 	volumes = append(volumes, k6.GetSpec().Initializer.Volumes...)

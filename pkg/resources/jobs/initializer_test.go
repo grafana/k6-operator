@@ -109,7 +109,7 @@ func defaultExpectedJobForInitializer() *batchv1.Job {
 									[]string{"--out", "cloud"},
 									true,
 								)...),
-							Env: []corev1.EnvVar{},
+							Env: []corev1.EnvVar{{Name: instanceIDEnvVar, Value: initializerInstanceID}},
 							EnvFrom: []corev1.EnvFromSource{
 								{
 									ConfigMapRef: &corev1.ConfigMapEnvSource{
@@ -383,5 +383,27 @@ func Test_InitializerScuttle(t *testing.T) {
 		"--vus", "1",
 	}); diff != nil {
 		t.Errorf("initializer command diff: %v", diff)
+	}
+}
+
+func Test_NewInitializerJob_InstanceIDEnvVar(t *testing.T) {
+	k6 := defaultTestRunForInitializer()
+
+	job, err := NewInitializerJob(k6, []string{"--summary-export", "/summaries/s-$(INSTANCE_ID).json"})
+	if err != nil {
+		t.Fatalf("NewInitializerJob errored: %v", err)
+	}
+
+	container := job.Spec.Template.Spec.Containers[0]
+
+	if got := envValue(container.Env, instanceIDEnvVar); got != initializerInstanceID {
+		t.Errorf("%s = %q, want %q", instanceIDEnvVar, got, initializerInstanceID)
+	}
+
+	// The var is defined on the container only: it must not be forwarded to k6
+	// archive as an -e flag.
+	cmd := strings.Join(container.Command, " ")
+	if strings.Contains(cmd, "-e "+instanceIDEnvVar) {
+		t.Errorf("command should not pass %s to k6 archive, got: %s", instanceIDEnvVar, cmd)
 	}
 }

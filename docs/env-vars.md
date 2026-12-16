@@ -88,3 +88,57 @@ ConfigMap `env-test` and TestRun `k6-sample` are as in previous case. Then there
 # Conclusion
 
 This is not fully k6-operator defined behaviour: the operator only passes the env vars to the pods. But if one uses `k6 archive` to create a script, the VUs will be defined at that step. This difference between configuration for `k6 archive` and `k6 run` is described in the docs [here](https://grafana.com/docs/k6/latest/misc/archive/#contents-of-an-archive-file) and [here](https://grafana.com/docs/k6/latest/using-k6/environment-variables/).
+
+# Reserved environment variables
+
+## `INSTANCE_ID`
+
+k6-operator sets `INSTANCE_ID` on every k6 container it creates:
+
+- on each **runner**, it is the index of that runner, numbered `1` to `parallelism`;
+- on the **initializer**, it is `0`, since the initializer is not a runner.
+
+Because it is a real container environment variable, Kubernetes expands a
+`$(INSTANCE_ID)` reference in `arguments` or `args` before k6 starts. That makes it
+usable to give each runner its own output file:
+
+```yaml
+apiVersion: k6.io/v1alpha1
+kind: TestRun
+metadata:
+  name: k6-sample
+spec:
+  parallelism: 2
+  script:
+    configMap:
+      name: "env-test"
+      file: "test.js"
+  arguments: --summary-export /summaries/summary-$(INSTANCE_ID).json
+```
+
+The same works with the `args` list form:
+
+```yaml
+spec:
+  parallelism: 2
+  args:
+    - "--summary-export"
+    - "/summaries/summary-$(INSTANCE_ID).json"
+```
+
+Either way, runner 1 writes `summary-1.json` and runner 2 writes `summary-2.json`.
+Without `$(INSTANCE_ID)`, both runners write the same path and the second one
+overwrites the first.
+
+Use the `$(VAR)` form: it is the one Kubernetes expands in a container command.
+
+If you define `INSTANCE_ID` yourself in `runner.env`, your value wins: the operator
+adds its own entry before yours, and Kubernetes uses the last entry for a repeated
+name. Note that this does not apply to `runner.envFrom`: a value supplied through a
+ConfigMap or Secret is overridden by the operator's entry, because Kubernetes gives
+`env` precedence over `envFrom`. Define `INSTANCE_ID` in `runner.env` to keep your
+own value.
+
+Since `k6 run` exposes the container environment to the script, the value is also
+readable in the test itself as `__ENV.INSTANCE_ID`, which is useful for tagging
+metrics per instance.
