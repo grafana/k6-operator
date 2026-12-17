@@ -120,7 +120,7 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 				log.Error(err, "Setup function failed, requesting abort.")
 				sendCloudError(ctx, log, k6, cloudClient, cloud.SetupError, fmt.Sprintf("setup function failed: %v", err))
 
-				return ctrl.Result{Requeue: false}, nil
+				return ctrl.Result{}, nil
 			}
 
 			v1alpha1.UpdateCondition(k6, v1alpha1.SetupExecuted, metav1.ConditionTrue)
@@ -183,7 +183,7 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 	if updateHappened, err := r.UpdateStatus(ctx, k6, log); err != nil {
 		return ctrl.Result{}, err
 	} else if updateHappened {
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	return ctrl.Result{}, nil
 }
