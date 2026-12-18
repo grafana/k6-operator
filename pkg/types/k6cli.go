@@ -68,6 +68,12 @@ func ParseCLI(argv []string) (*CLI, error) {
 					cli.HasCloudOut = true
 				}
 
+			case strings.HasPrefix(argv[i], "--summary-export"):
+				// Only matters for the runners: the archive call has no use for it,
+				// and its value often holds a per-runner $(INSTANCE_ID) that is not
+				// defined in the initializer, where `sh -c` would read it as a
+				// command substitution.
+
 			case argv[i] == "-l", argv[i] == "--linger", argv[i] == "--no-usage-report":
 				// non-archive arguments, so skip them
 
