@@ -62,6 +62,11 @@ const (
 	// - if False, it's a PLZ test run and it wasn't aborted.
 	// - if True, it is a PLZ test run and it was aborted.
 	CloudTestRunAborted = "CloudTestRunAborted"
+
+	// RunnersResumeFailed indicates if the built-in starter failed to resume the runners.
+	// - if empty, the runners were not resumed yet or were resumed successfully
+	// - if True, resuming failed and the runners are stopped before the test run fails
+	RunnersResumeFailed = "RunnersResumeFailed"
 )
 
 // Initialize defines only conditions common to all test runs.

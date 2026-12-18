@@ -101,4 +101,8 @@ var reasons = map[string]string{
 	"CloudTestRunAbortedUnknown": "CloudTestRunAbortedUnknown",
 	"CloudTestRunAbortedTrue":    "CloudTestRunAbortedTrue",
 	"CloudTestRunAbortedFalse":   "CloudTestRunAbortedFalse",
+
+	"RunnersResumeFailedUnknown": "RunnersResumeFailedUnknown",
+	"RunnersResumeFailedTrue":    "RunnersResumeFailedTrue",
+	"RunnersResumeFailedFalse":   "RunnersResumeFailedFalse",
 }

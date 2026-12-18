@@ -119,9 +119,8 @@ type TestRunSpec struct {
 	// is configured with the same parameters as a runner Pod.
 	Initializer *Pod `json:"initializer,omitempty"`
 
-	// Configuration for the starter Pod. If omitted, the operator starts the
-	// test itself, without a starter Pod. The stop Pod uses this configuration
-	// too, or the defaults if it is omitted.
+	// Configuration for the starter Pod and the stop Pod. If omitted, the
+	// operator starts and stops the test itself, without these Pods.
 	Starter *Pod `json:"starter,omitempty"`
 
 	// Configuration for a runner Pod.
