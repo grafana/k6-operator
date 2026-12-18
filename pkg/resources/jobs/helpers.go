@@ -11,13 +11,8 @@ import (
 )
 
 // instanceIDEnvVar is the name of the reserved environment variable that carries
-// the index of a k6 instance. Runner indexes start at 1; the initializer, which
-// has no index of its own, gets initializerInstanceID.
+// the index of a runner, numbered from 1. It is not set on the initializer.
 const instanceIDEnvVar = "INSTANCE_ID"
-
-// initializerInstanceID is the instanceIDEnvVar value used for the initializer.
-// Runners are numbered from 1, so 0 is unambiguously "not a runner".
-const initializerInstanceID = "0"
 
 func newLabels(name string) map[string]string {
 	return map[string]string{

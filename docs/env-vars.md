@@ -93,10 +93,15 @@ This is not fully k6-operator defined behaviour: the operator only passes the en
 
 ## `INSTANCE_ID`
 
-k6-operator sets `INSTANCE_ID` on every k6 container it creates:
+k6-operator sets `INSTANCE_ID` on each **runner** to the index of that runner,
+numbered `1` to `parallelism`. It is not set on the initializer, which only runs
+the init context and does not run the test; `--summary-export` is not passed to
+the initializer's `k6 archive` call.
 
-- on each **runner**, it is the index of that runner, numbered `1` to `parallelism`;
-- on the **initializer**, it is `0`, since the initializer is not a runner.
+With `.spec.arguments`, use `$(INSTANCE_ID)` only in `--summary-export`. In any
+other argument the reference also reaches the initializer, where it is not
+defined, and the TestRun fails at initialization. If you need it elsewhere, use
+`.spec.args` or define `INSTANCE_ID` in `initializer.env`.
 
 Because it is a real container environment variable, Kubernetes expands a
 `$(INSTANCE_ID)` reference in `arguments` or `args` before k6 starts. That makes it
