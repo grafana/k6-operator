@@ -27,9 +27,24 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 		log = log.WithValues("testRunId", k6.GetStatus().TestRunID)
 	}
 
-	log.Info("Waiting for pods to get ready")
-
 	opts := k6.ListOptions()
+
+	// Resuming failed, and the runners may not be stopped yet. Stopped runner
+	// pods are no longer ready, so don't wait for them.
+	if v1alpha1.IsTrue(k6, v1alpha1.RunnersResumeFailed) {
+		sl := &v1.ServiceList{}
+		if err = r.List(ctx, sl, opts); err != nil {
+			return ctrl.Result{}, err
+		}
+
+		var hostnames []string
+		for _, service := range sl.Items {
+			hostnames = append(hostnames, service.Spec.ClusterIP)
+		}
+		return stopRunnersAndFail(ctx, log, k6, r, hostnames)
+	}
+
+	log.Info("Waiting for pods to get ready")
 
 	pl := &v1.PodList{}
 	if err = r.List(ctx, pl, opts); err != nil {
@@ -148,21 +163,14 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 			log.Error(err, "Failed to resume runners")
 			sendCloudError(ctx, log, k6, cloudClient, cloud.K6OperatorStartError, fmt.Sprintf("Failed to resume runners: %v", err))
 
-			// Stop all runners, resumed or paused, before storing the stage:
-			// nothing stops them once the test run is in the error stage.
-			if stopErr := testrun.StopRunners(ctx, hostnames); stopErr != nil {
-				log.Error(stopErr, "Failed to stop runners")
+			// Stopped runner pods are no longer ready: the condition brings
+			// a later reconcile back to stopping them, see above.
+			v1alpha1.UpdateCondition(k6, v1alpha1.RunnersResumeFailed, metav1.ConditionTrue)
+			if _, err = r.UpdateStatus(ctx, k6, log); err != nil {
+				// resumed runners may finish before a retry: stop them now
+				log.Error(err, "Failed to store the resume failure")
 			}
-
-			// Stopped runner pods are no longer ready, so a requeue wouldn't
-			// get back here: retry the update in place.
-			log.Info("Changing stage of TestRun status to error")
-			k6.GetStatus().Stage = "error"
-			err = retry.OnError(retry.DefaultBackoff, func(error) bool { return ctx.Err() == nil }, func() error {
-				_, err := r.UpdateStatus(ctx, k6, log)
-				return err
-			})
-			return ctrl.Result{}, err
+			return stopRunnersAndFail(ctx, log, k6, r, hostnames)
 		}
 
 		log.Info("Resumed all runners")
@@ -196,4 +204,25 @@ func StartJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Te
 		return ctrl.Result{Requeue: true}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// stopRunnersAndFail stops all runners, resumed or paused, and moves the test
+// run to the error stage: nothing stops them once it is in that stage.
+func stopRunnersAndFail(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *TestRunReconciler, hostnames []string) (ctrl.Result, error) {
+	if err := testrun.StopRunners(ctx, hostnames); err != nil {
+		// RunnersResumeFailed brings the next reconcile back here
+		if ctx.Err() != nil {
+			return ctrl.Result{}, err
+		}
+		log.Error(err, "Failed to stop runners")
+	}
+
+	// Retry in place in case RunnersResumeFailed couldn't be stored either.
+	log.Info("Changing stage of TestRun status to error")
+	k6.GetStatus().Stage = "error"
+	err := retry.OnError(retry.DefaultBackoff, func(error) bool { return ctx.Err() == nil }, func() error {
+		_, err := r.UpdateStatus(ctx, k6, log)
+		return err
+	})
+	return ctrl.Result{}, err
 }

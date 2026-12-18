@@ -219,6 +219,9 @@ func TestStartJobsBuiltinStarterFailsTestRunWhenResumeFails(t *testing.T) {
 			if got.Status.Stage != "error" {
 				t.Errorf("stage = %q, want error", got.Status.Stage)
 			}
+			if !v1alpha1.IsTrue(got, v1alpha1.RunnersResumeFailed) {
+				t.Error("RunnersResumeFailed is not stored as true")
+			}
 		})
 	}
 }
@@ -227,19 +230,64 @@ func TestStartJobsBuiltinStarterFailsTestRunWhenResumeFails(t *testing.T) {
 func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) {
 	tests := []struct {
 		name string
-		// failures is the number of status patches to fail; -1 fails all of them.
-		failures int
+		// fails reports whether the status patch with this number (from 1)
+		// fails. The first one stores RunnersResumeFailed, the next ones the
+		// error stage.
+		fails func(patch int) bool
 		// committed makes a failed patch take effect, like a lost response.
 		committed bool
-		// cancelled cancels the reconcile with the failed patch.
+		// cancelled cancels the reconcile with the first failed patch.
 		cancelled bool
-		wantErr   bool
-		wantStage v1alpha1.Stage
+		// cancelAfterStops fails the stop requests and cancels the reconcile
+		// once this many runners got one, as if the operator were shutting
+		// down while stopping them; 0 never cancels it.
+		cancelAfterStops int
+		wantErr          bool
+		wantStops        int
+		wantStage        v1alpha1.Stage
 	}{
-		{name: "update is retried", failures: 1, wantStage: "error"},
-		{name: "response of the update is lost", failures: 1, committed: true, wantStage: "error"},
-		{name: "update keeps failing", failures: -1, wantErr: true, wantStage: "created"},
-		{name: "reconcile is cancelled after the update", failures: 1, committed: true, cancelled: true, wantErr: true, wantStage: "error"},
+		{
+			name:      "condition update fails",
+			fails:     func(patch int) bool { return patch == 1 },
+			wantStops: 2, wantStage: "error",
+		},
+		{
+			name:      "response of the condition update is lost",
+			fails:     func(patch int) bool { return patch == 1 },
+			committed: true,
+			wantStops: 2, wantStage: "error",
+		},
+		{
+			name:      "stage update is retried",
+			fails:     func(patch int) bool { return patch == 2 },
+			wantStops: 2, wantStage: "error",
+		},
+		{
+			name:      "response of the stage update is lost",
+			fails:     func(patch int) bool { return patch == 2 },
+			committed: true,
+			wantStops: 2, wantStage: "error",
+		},
+		{
+			name:      "stage update keeps failing",
+			fails:     func(patch int) bool { return patch >= 2 },
+			wantErr:   true,
+			wantStops: 2, wantStage: "created",
+		},
+		{
+			name:      "reconcile is cancelled after the condition update",
+			fails:     func(patch int) bool { return patch == 1 },
+			committed: true, cancelled: true,
+			wantErr:   true,
+			wantStops: 0, wantStage: "created",
+		},
+		{
+			name:             "reconcile is cancelled while the runners are stopped",
+			fails:            func(int) bool { return false },
+			cancelAfterStops: 2,
+			wantErr:          true,
+			wantStops:        2, wantStage: "created",
+		},
 	}
 
 	for _, tt := range tests {
@@ -248,8 +296,9 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 			defer cancel()
 
 			var (
-				mu    sync.Mutex
-				stops int
+				mu      sync.Mutex
+				resumes int
+				stops   = map[string]int{}
 			)
 			stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
@@ -261,11 +310,19 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 
 				body, _ := io.ReadAll(r.Body)
 				if strings.Contains(string(body), `"stopped":true`) {
-					stops++
+					stops[r.URL.Host]++
+					if tt.cancelAfterStops > 0 && ctx.Err() == nil {
+						if len(stops) == tt.cancelAfterStops {
+							cancel()
+						}
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					_, _ = w.Write([]byte(`{}`))
 					return
 				}
 
+				resumes++
 				// an error response from k6 itself, which is not retried
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
@@ -286,14 +343,13 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			failures := tt.failures
+			healthy := r.Client
+			patches := 0
 			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-					if failures == 0 {
+					patches++
+					if !tt.fails(patches) {
 						return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
-					}
-					if failures > 0 {
-						failures--
 					}
 					if tt.committed {
 						if err := c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...); err != nil {
@@ -312,16 +368,54 @@ func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) 
 			if (err != nil) != tt.wantErr {
 				t.Errorf("err = %v, want error: %t", err, tt.wantErr)
 			}
-			if stops != int(tr.Spec.Parallelism) {
-				t.Errorf("stop requests = %d, want %d", stops, tr.Spec.Parallelism)
+			if len(stops) != tt.wantStops {
+				t.Errorf("stopped runners = %d, want %d", len(stops), tt.wantStops)
 			}
 
 			got := &v1alpha1.TestRun{}
-			if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
+			if err := healthy.Get(context.Background(), tr.NamespacedName(), got); err != nil {
 				t.Fatal(err)
 			}
 			if got.Status.Stage != tt.wantStage {
 				t.Errorf("stage = %q, want %q", got.Status.Stage, tt.wantStage)
+			}
+			if !v1alpha1.IsTrue(got, v1alpha1.RunnersResumeFailed) {
+				t.Error("RunnersResumeFailed is not stored as true")
+			}
+			if got.Status.Stage == "error" {
+				return
+			}
+
+			// The next reconcile: stopped runner pods are no longer ready, and
+			// the runners must be stopped again without resuming them.
+			r.Client = healthy
+			pods := &corev1.PodList{}
+			if err := r.List(context.Background(), pods, tr.ListOptions()); err != nil {
+				t.Fatal(err)
+			}
+			for i := range pods.Items {
+				pods.Items[i].Status.Conditions[0].Status = corev1.ConditionFalse
+				if err := r.Status().Update(context.Background(), &pods.Items[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clear(stops)
+			resumesBefore := resumes
+
+			if _, err := StartJobs(context.Background(), logr.Discard(), got, r, nil); err != nil {
+				t.Fatalf("next reconcile: err = %v, want nil", err)
+			}
+			if resumes != resumesBefore {
+				t.Errorf("next reconcile: %d resume requests, want none", resumes-resumesBefore)
+			}
+			if len(stops) != int(tr.Spec.Parallelism) {
+				t.Errorf("next reconcile: stopped runners = %d, want %d", len(stops), tr.Spec.Parallelism)
+			}
+			if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Stage != "error" {
+				t.Errorf("next reconcile: stage = %q, want error", got.Status.Stage)
 			}
 		})
 	}
