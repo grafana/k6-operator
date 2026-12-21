@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestPodReadySince(t *testing.T) {
@@ -134,43 +137,193 @@ func addRunnerPods(t *testing.T, c client.Client, tr *v1alpha1.TestRun, ready co
 
 // Runs serially because stubRunnerHTTP replaces the default transport.
 func TestStartJobsBuiltinStarterFailsTestRunWhenResumeFails(t *testing.T) {
-	ctx := context.Background()
-
-	var patches atomic.Int32
-	stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPatch {
-			patches.Add(1)
-			// an error response from k6 itself, which is not retried
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
-			return
-		}
-		writeRunnerStatus(w, true)
-	})
-
-	r, tr := runnerTestReconciler(t, 2)
-	tr.Status.Stage = "created"
-	v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
-	v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
-	addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
-
-	res, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
-	if err != nil {
-		t.Fatalf("err = %v, want nil: a retry would wait for runner pods that may have finished", err)
-	}
-	if res != (ctrl.Result{}) {
-		t.Errorf("result = %+v, want no requeue", res)
-	}
-	if patches.Load() == 0 {
-		t.Error("runners were not resumed")
+	tests := []struct {
+		name      string
+		stopFails bool
+	}{
+		{name: "runners are stopped"},
+		// the test run fails all the same
+		{name: "runners can't be stopped", stopFails: true},
 	}
 
-	got := &v1alpha1.TestRun{}
-	if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
-		t.Fatal(err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			var (
+				mu      sync.Mutex
+				resumes int
+				stops   = map[string]bool{}
+			)
+			stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPatch {
+					writeRunnerStatus(w, true)
+					return
+				}
+
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), `"stopped":true`) {
+					stops[r.URL.Host] = true
+					if tt.stopFails {
+						w.WriteHeader(http.StatusInternalServerError)
+						_, _ = w.Write([]byte(`{"errors":[{"title":"injected failure"}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+
+				resumes++
+				// an error response from k6 itself, which is not retried
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
+			})
+
+			r, tr := runnerTestReconciler(t, 2)
+			tr.Status.Stage = "created"
+			v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
+			v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
+			addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
+			// UpdateStatus re-fetches the test run: store the stage it starts from
+			stored := &v1alpha1.TestRun{}
+			if err := r.Get(ctx, tr.NamespacedName(), stored); err != nil {
+				t.Fatal(err)
+			}
+			stored.Status = *tr.Status.DeepCopy()
+			if err := r.Status().Update(ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
+			if err != nil {
+				t.Fatalf("err = %v, want nil: a retry would wait for runner pods that may have finished", err)
+			}
+			if res != (ctrl.Result{}) {
+				t.Errorf("result = %+v, want no requeue", res)
+			}
+			if resumes == 0 {
+				t.Error("runners were not resumed")
+			}
+			// all runners, not only the one that failed: the others may have
+			// been resumed, or may wait paused
+			if len(stops) != int(tr.Spec.Parallelism) {
+				t.Errorf("stopped runners = %d, want %d", len(stops), tr.Spec.Parallelism)
+			}
+
+			got := &v1alpha1.TestRun{}
+			if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Stage != "error" {
+				t.Errorf("stage = %q, want error", got.Status.Stage)
+			}
+		})
 	}
-	if got.Status.Stage != "error" {
-		t.Errorf("stage = %q, want error", got.Status.Stage)
+}
+
+// Runs serially because stubRunnerHTTP replaces the default transport.
+func TestStartJobsBuiltinStarterStopsRunnersWhenStatusUpdateFails(t *testing.T) {
+	tests := []struct {
+		name string
+		// failures is the number of status patches to fail; -1 fails all of them.
+		failures int
+		// committed makes a failed patch take effect, like a lost response.
+		committed bool
+		// cancelled cancels the reconcile with the failed patch.
+		cancelled bool
+		wantErr   bool
+		wantStage v1alpha1.Stage
+	}{
+		{name: "update is retried", failures: 1, wantStage: "error"},
+		{name: "response of the update is lost", failures: 1, committed: true, wantStage: "error"},
+		{name: "update keeps failing", failures: -1, wantErr: true, wantStage: "created"},
+		{name: "reconcile is cancelled after the update", failures: 1, committed: true, cancelled: true, wantErr: true, wantStage: "error"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var (
+				mu    sync.Mutex
+				stops int
+			)
+			stubRunnerHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPatch {
+					writeRunnerStatus(w, true)
+					return
+				}
+
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), `"stopped":true`) {
+					stops++
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+
+				// an error response from k6 itself, which is not retried
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"title":"Pause error"}]}`))
+			})
+
+			r, tr := runnerTestReconciler(t, 2)
+			tr.Status.Stage = "created"
+			v1alpha1.UpdateCondition(tr, v1alpha1.CloudPLZTestRun, metav1.ConditionFalse)
+			v1alpha1.UpdateCondition(tr, v1alpha1.TestRunRunning, metav1.ConditionUnknown)
+			addRunnerPods(t, r.Client, tr, corev1.ConditionTrue, []time.Duration{time.Minute, time.Minute})
+			// UpdateStatus re-fetches the test run: store the stage it starts from
+			stored := &v1alpha1.TestRun{}
+			if err := r.Get(ctx, tr.NamespacedName(), stored); err != nil {
+				t.Fatal(err)
+			}
+			stored.Status = *tr.Status.DeepCopy()
+			if err := r.Status().Update(ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+
+			failures := tt.failures
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if failures == 0 {
+						return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+					}
+					if failures > 0 {
+						failures--
+					}
+					if tt.committed {
+						if err := c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...); err != nil {
+							return err
+						}
+					}
+					if tt.cancelled {
+						cancel()
+						return ctx.Err()
+					}
+					return errors.New("injected status failure")
+				},
+			})
+
+			_, err := StartJobs(ctx, logr.Discard(), tr, r, nil)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, want error: %t", err, tt.wantErr)
+			}
+			if stops != int(tr.Spec.Parallelism) {
+				t.Errorf("stop requests = %d, want %d", stops, tr.Spec.Parallelism)
+			}
+
+			got := &v1alpha1.TestRun{}
+			if err := r.Get(context.Background(), tr.NamespacedName(), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Stage != tt.wantStage {
+				t.Errorf("stage = %q, want %q", got.Status.Stage, tt.wantStage)
+			}
+		})
 	}
 }
 

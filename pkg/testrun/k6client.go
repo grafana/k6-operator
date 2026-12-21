@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/grafana/k6-operator/pkg/types"
@@ -95,12 +96,21 @@ var defaultStatusOptions = statusOptions{
 // ResumeRunners un-pauses all runners, i.e. it starts the test. Runners that
 // are not paused are left as they are, see resumeRunner.
 func ResumeRunners(ctx context.Context, hostnames []string) error {
+	return resumeRunners(ctx, runnerAddrs(hostnames), defaultStatusOptions)
+}
+
+// StopRunners stops all runners, whether they run the test or still wait
+// paused: k6 aborts a paused test as well.
+func StopRunners(ctx context.Context, hostnames []string) error {
+	return stopRunners(ctx, runnerAddrs(hostnames), defaultStatusOptions)
+}
+
+func runnerAddrs(hostnames []string) []string {
 	addrs := make([]string, len(hostnames))
 	for i, hostname := range hostnames {
 		addrs[i] = net.JoinHostPort(hostname, "6565")
 	}
-
-	return resumeRunners(ctx, addrs, defaultStatusOptions)
+	return addrs
 }
 
 // resumeRunners resumes all addrs concurrently. It stops at the first runner
@@ -115,7 +125,7 @@ func resumeRunners(ctx context.Context, addrs []string, opts statusOptions) erro
 	// request. Their errors make sure that Wait doesn't report success.
 	for _, addr := range addrs {
 		g.Go(func() error {
-			if err := resumeRunnerWithRetry(gctx, httpClient, addr, opts); err != nil {
+			if err := callWithRetry(gctx, httpClient, addr, opts, resumeRunner); err != nil {
 				return fmt.Errorf("%s: %w", addr, err)
 			}
 			return nil
@@ -125,7 +135,40 @@ func resumeRunners(ctx context.Context, addrs []string, opts statusOptions) erro
 	return g.Wait()
 }
 
-func resumeRunnerWithRetry(ctx context.Context, httpClient *http.Client, addr string, opts statusOptions) error {
+// stopRunners stops all addrs concurrently. Unlike resumeRunners, it doesn't
+// give up at the first failure: every runner that can be reached is stopped,
+// and the errors of the others are returned together.
+func stopRunners(ctx context.Context, addrs []string, opts statusOptions) error {
+	httpClient := &http.Client{Timeout: opts.timeout}
+
+	var (
+		g    errgroup.Group
+		mu   sync.Mutex
+		errs []error
+	)
+	g.SetLimit(opts.concurrency)
+	for _, addr := range addrs {
+		g.Go(func() error {
+			if err := callWithRetry(ctx, httpClient, addr, opts, stopRunner); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("%s: %w", addr, err))
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	return errors.Join(errs...)
+}
+
+// callWithRetry calls the runner at addr until call succeeds, fails with an
+// error that is not retryable, or runs out of retries.
+func callWithRetry(ctx context.Context, httpClient *http.Client, addr string, opts statusOptions, call func(context.Context, *k6Client.Client) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	c, err := k6Client.New(addr, k6Client.WithHTTPClient(httpClient))
 	if err != nil {
 		return err
@@ -133,7 +176,7 @@ func resumeRunnerWithRetry(ctx context.Context, httpClient *http.Client, addr st
 
 	delay := opts.retryDelay
 	for attempt := 0; ; attempt++ {
-		err = resumeRunner(ctx, c)
+		err = call(ctx, c)
 		if err == nil || attempt >= opts.retries || !isRetryable(err) {
 			return err
 		}
@@ -165,6 +208,21 @@ func resumeRunner(ctx context.Context, c *k6Client.Client) error {
 		Data: types.StatusAPIRequestData{
 			Attributes: types.StatusAPIRequestDataAttributes{
 				Paused: false,
+			},
+			ID:   "default",
+			Type: "status",
+		},
+	}
+	return c.CallAPI(ctx, "PATCH", &url.URL{Path: "/v1/status"}, req, nil)
+}
+
+// stopRunner stops the runner. k6 accepts a stop request in any state, so
+// sending it again, e.g. after a lost response, does no harm.
+func stopRunner(ctx context.Context, c *k6Client.Client) error {
+	req := types.StatusAPIRequest{
+		Data: types.StatusAPIRequestData{
+			Attributes: types.StatusAPIRequestDataAttributes{
+				Stopped: true,
 			},
 			ID:   "default",
 			Type: "status",
