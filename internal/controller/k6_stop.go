@@ -48,7 +48,7 @@ func StopJobs(ctx context.Context, log logr.Logger, k6 *v1alpha1.TestRun, r *Tes
 		log.Error(err, "Failed to set controller reference for the stop job")
 	}
 
-	created, err := createJobIfNotExists(ctx, r.Client, stopJob)
+	created, err := createIfNotExists(ctx, r.Client, stopJob, k6)
 	if err != nil {
 		log.Error(err, "Failed to launch k6 test stop job.")
 		return res, nil
