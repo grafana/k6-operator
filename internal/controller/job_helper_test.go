@@ -77,6 +77,9 @@ func TestStarterAndStopperJobOwnership(t *testing.T) {
 				if tc.advance {
 					require.NoError(t, err)
 					want = job.after
+				} else if job.role == "stopper" {
+					// A foreign Job may be deleted without triggering a reconcile for this TestRun.
+					require.Error(t, err)
 				}
 				require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(tr), tr))
 				require.Equal(t, want, tr.Status.Stage)
