@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	guuid "github.com/google/uuid"
 	"github.com/grafana/k6-operator/api/v1alpha1"
 	"github.com/grafana/k6-operator/pkg/cloud"
 	"github.com/grafana/k6-operator/pkg/resources/containers"
@@ -47,11 +48,30 @@ func NewPLZWorker(plz *v1alpha1.PrivateLoadZone, token string, k8sClient client.
 }
 
 // Register PLZ with the Cloud.
+// Regardless of the result, condition PLZRegistered will be set to False.
+// Callee is expected to check the returned error and set condition when it's appropriate.
 func (w *PLZWorker) Register(ctx context.Context) (string, error) {
-	uid, err := w.plz.Register(ctx, w.logger, w.poller.Client)
-	if err != nil {
+	w.plz.UpdateCondition(v1alpha1.PLZRegistered, metav1.ConditionFalse)
+
+	uid := guuid.New().String()
+	data := cloud.PLZRegistrationData{
+		LoadZoneID: w.plz.Name,
+		Resources: cloud.PLZResources{
+			CPU:    w.plz.Spec.Resources.Limits.Cpu().String(),
+			Memory: w.plz.Spec.Resources.Limits.Memory().String(),
+		},
+		LZConfig: cloud.LZConfig{
+			RunnerImage: w.plz.Spec.Image,
+		},
+		UID: uid,
+	}
+
+	if err := cloud.RegisterPLZ(w.poller.Client, data); err != nil {
+		w.logger.Error(err, fmt.Sprintf("Failed to register PLZ %s.", w.plz.Name))
 		return "", err
 	}
+
+	w.logger.Info(fmt.Sprintf("Registered PLZ %s.", w.plz.Name))
 
 	w.logger.Info(fmt.Sprintf("PLZ %s is registered with k6 Cloud.", w.plz.Name))
 
@@ -62,7 +82,11 @@ func (w *PLZWorker) Register(ctx context.Context) (string, error) {
 func (w *PLZWorker) Deregister(ctx context.Context) {
 	// Since resource is being deleted, there isn't much to do about
 	// deregistration error here.
-	_ = w.plz.Deregister(ctx, w.logger, w.poller.Client)
+	if err := cloud.DeRegisterPLZ(w.poller.Client, w.plz.Name); err != nil {
+		w.logger.Error(err, fmt.Sprintf("Failed to de-register PLZ %s.", w.plz.Name))
+	} else {
+		w.logger.Info(fmt.Sprintf("De-registered PLZ %s.", w.plz.Name))
+	}
 
 	w.logger.Info(fmt.Sprintf("PLZ %s is deregistered with k6 Cloud.", w.plz.Name))
 }

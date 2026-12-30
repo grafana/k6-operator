@@ -17,15 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"context"
-	"fmt"
-
-	guuid "github.com/google/uuid"
-
-	"github.com/go-logr/logr"
-	"github.com/grafana/k6-operator/pkg/cloud"
-
-	"go.k6.io/k6/v2/cloudapi"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -102,52 +93,6 @@ type PrivateLoadZoneConfig struct {
 type PLZSecretsConfig struct {
 	ConfigMapRef *corev1.ConfigMapEnvSource `json:"configMapRef,omitempty"`
 	SecretRef    *corev1.SecretEnvSource    `json:"secretRef,omitempty"`
-}
-
-// Register attempts to register PLZ with the k6 Cloud.
-// Regardless of the result, condition PLZRegistered will be set to False.
-// Callee is expected to check the returned error and set condition when it's appropriate.
-func (plz *PrivateLoadZone) Register(ctx context.Context, logger logr.Logger, client *cloudapi.Client) (string, error) {
-	plz.UpdateCondition(PLZRegistered, metav1.ConditionFalse)
-
-	uid := uuid()
-	data := cloud.PLZRegistrationData{
-		LoadZoneID: plz.Name,
-		Resources: cloud.PLZResources{
-			CPU:    plz.Spec.Resources.Limits.Cpu().String(),
-			Memory: plz.Spec.Resources.Limits.Memory().String(),
-		},
-		LZConfig: cloud.LZConfig{
-			RunnerImage: plz.Spec.Image,
-		},
-		UID: uid,
-	}
-
-	if err := cloud.RegisterPLZ(client, data); err != nil {
-		logger.Error(err, fmt.Sprintf("Failed to register PLZ %s.", plz.Name))
-		return "", err
-	}
-
-	logger.Info(fmt.Sprintf("Registered PLZ %s.", plz.Name))
-
-	return uid, nil
-}
-
-// Deregister attempts to deregister PLZ with the k6 Cloud.
-// It is meant to be used as a finalizer.
-func (plz *PrivateLoadZone) Deregister(ctx context.Context, logger logr.Logger, client *cloudapi.Client) error {
-	if err := cloud.DeRegisterPLZ(client, plz.Name); err != nil {
-		logger.Error(err, fmt.Sprintf("Failed to de-register PLZ %s.", plz.Name))
-		return err
-	}
-
-	logger.Info(fmt.Sprintf("De-registered PLZ %s.", plz.Name))
-
-	return nil
-}
-
-func uuid() string {
-	return guuid.New().String()
 }
 
 func (plzConfig *PrivateLoadZoneConfig) ToEnvFromSource() []corev1.EnvFromSource {
