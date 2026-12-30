@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,8 +37,4 @@ func createIfNotExists(ctx context.Context, k8sClient client.Client, obj client.
 	}
 
 	return true, nil
-}
-
-func createJobIfNotExists(ctx context.Context, k8sClient client.Client, job *batchv1.Job) (bool, error) {
-	return createIfNotExists(ctx, k8sClient, job, nil)
 }
