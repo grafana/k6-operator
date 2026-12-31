@@ -42,9 +42,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-const (
-	k6CrLabelName = "k6_cr"
-)
+// K6CRLabel identifies the TestRun associated with a Pod.
+const K6CRLabel = "k6_cr"
 
 // TestRunReconciler reconciles a K6 object
 type TestRunReconciler struct {
@@ -413,7 +412,7 @@ func (r *TestRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(
 				func(ctx context.Context, object client.Object) []reconcile.Request {
 					pod := object.(*corev1.Pod)
-					k6CrName, ok := pod.GetLabels()[k6CrLabelName]
+					k6CrName, ok := pod.GetLabels()[K6CRLabel]
 					if !ok {
 						return nil
 					}
@@ -426,7 +425,7 @@ func (r *TestRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(
 				func(object client.Object) bool {
 					pod := object.(*corev1.Pod)
-					_, ok := pod.GetLabels()[k6CrLabelName]
+					_, ok := pod.GetLabels()[K6CRLabel]
 					return ok
 				}))).
 		WithOptions(controller.Options{
