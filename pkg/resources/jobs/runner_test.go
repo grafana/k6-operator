@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -127,7 +128,7 @@ func defaultExpectedJob(script *types.Script) *batchv1.Job {
 						ImagePullPolicy: "",
 						Name:            "k6",
 						Command:         []string{"k6", "run", "--quiet", "/test/test.js", "--address=0.0.0.0:6565", "--paused", "--tag", "instance_id=1", "--tag", "testrun_name=test"},
-						Env:             []corev1.EnvVar{},
+						Env:             []corev1.EnvVar{{Name: instanceIDEnvVar, Value: "1"}},
 						Resources:       corev1.ResourceRequirements{},
 						VolumeMounts:    script.VolumeMount(),
 						Ports:           []corev1.ContainerPort{{ContainerPort: 6565}},
@@ -269,6 +270,7 @@ func Test_NewRunnerJob(t *testing.T) {
 					{Name: "ENVOY_ADMIN_API", Value: "http://127.0.0.1:15000"},
 					{Name: "ISTIO_QUIT_API", Value: "http://127.0.0.1:15020"},
 					{Name: "WAIT_FOR_ENVOY_TIMEOUT", Value: "15"},
+					{Name: instanceIDEnvVar, Value: "1"},
 				}
 			},
 		},
@@ -291,6 +293,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				j.Spec.Template.Spec.Containers[0].Env = append(aggregationEnvVars,
 					corev1.EnvVar{Name: "K6_CLOUD_PUSH_REF_ID", Value: "testrunid"},
 					corev1.EnvVar{Name: "K6_CLOUD_TOKEN", Value: "token"},
+					corev1.EnvVar{Name: instanceIDEnvVar, Value: "1"},
 				)
 			},
 		},
@@ -354,6 +357,7 @@ func Test_NewRunnerJob(t *testing.T) {
 					{Name: "ENVOY_ADMIN_API", Value: "http://127.0.0.1:15000"},
 					{Name: "ISTIO_QUIT_API", Value: "http://127.0.0.1:15020"},
 					{Name: "WAIT_FOR_ENVOY_TIMEOUT", Value: "15"},
+					{Name: instanceIDEnvVar, Value: "1"},
 				}
 			},
 		},
@@ -462,6 +466,7 @@ func Test_NewRunnerJob(t *testing.T) {
 			},
 			setupExpectedJob: func(j *batchv1.Job) {
 				j.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{
+					{Name: instanceIDEnvVar, Value: "1"},
 					{Name: "MY_VAR", Value: "my-value"},
 					{Name: "CONN_STR", Value: "host=db;port=5432;user=k6&timeout=30s"},
 				}
@@ -526,6 +531,7 @@ func Test_NewRunnerJob(t *testing.T) {
 							},
 						},
 					},
+					{Name: instanceIDEnvVar, Value: "1"},
 				}
 			},
 		},
@@ -556,6 +562,7 @@ func Test_NewRunnerJob(t *testing.T) {
 				}
 				j.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{
 					{Name: "K6_CLOUD_PUSH_REF_ID", Value: "plz-run-123"},
+					{Name: instanceIDEnvVar, Value: "1"},
 					{Name: "K6_CLOUD_TOKEN", Value: "ephemeral-token"},
 				}
 			},
@@ -712,4 +719,90 @@ func Test_NewRunnerService(t *testing.T) {
 	if diff := deep.Equal(service, expected); diff != nil {
 		t.Errorf("NewRunnerService diff: %s", diff)
 	}
+}
+
+func Test_NewRunnerJob_InstanceIDEnvVar(t *testing.T) {
+	t.Run("each runner gets its own index", func(t *testing.T) {
+		const parallelism = 3
+
+		for index := 1; index <= parallelism; index++ {
+			k6 := defaultTestRun()
+			k6.Spec.Parallelism = parallelism
+
+			job, err := NewRunnerJob(k6, index, cloud.NewSecretTokenInfo("", ""))
+			if err != nil {
+				t.Fatalf("NewRunnerJob errored: %v", err)
+			}
+
+			want := strconv.Itoa(index)
+			if got := envValue(job.Spec.Template.Spec.Containers[0].Env, instanceIDEnvVar); got != want {
+				t.Errorf("runner %d: %s = %q, want %q", index, instanceIDEnvVar, got, want)
+			}
+		}
+	})
+
+	t.Run("user-defined value wins", func(t *testing.T) {
+		k6 := defaultTestRun()
+		k6.Spec.Runner.Env = []corev1.EnvVar{{Name: instanceIDEnvVar, Value: "custom"}}
+
+		job, err := NewRunnerJob(k6, 1, cloud.NewSecretTokenInfo("", ""))
+		if err != nil {
+			t.Fatalf("NewRunnerJob errored: %v", err)
+		}
+
+		env := job.Spec.Template.Spec.Containers[0].Env
+
+		var positions []int
+		for i, ev := range env {
+			if ev.Name == instanceIDEnvVar {
+				positions = append(positions, i)
+			}
+		}
+		if len(positions) != 2 {
+			t.Fatalf("expected %s twice, got %d occurrence(s): %v", instanceIDEnvVar, len(positions), env)
+		}
+
+		// Kubernetes resolves a duplicated name to the last occurrence, so the
+		// operator's value must come first and the user's must come last.
+		if got := env[positions[0]].Value; got != "1" {
+			t.Errorf("operator value at index %d = %q, want %q", positions[0], got, "1")
+		}
+		if got := env[positions[1]].Value; got != "custom" {
+			t.Errorf("user value at index %d = %q, want %q", positions[1], got, "custom")
+		}
+	})
+
+	// A value coming from runner.envFrom cannot win: Kubernetes gives env
+	// precedence over envFrom, so the operator's entry overrides it. Users who
+	// want their own value must set it in runner.env.
+	t.Run("envFrom does not suppress the operator's value", func(t *testing.T) {
+		k6 := defaultTestRun()
+		k6.Spec.Runner.EnvFrom = envFromConfigMap("env")
+
+		job, err := NewRunnerJob(k6, 2, cloud.NewSecretTokenInfo("", ""))
+		if err != nil {
+			t.Fatalf("NewRunnerJob errored: %v", err)
+		}
+
+		container := job.Spec.Template.Spec.Containers[0]
+
+		if got := envValue(container.Env, instanceIDEnvVar); got != "2" {
+			t.Errorf("%s = %q, want %q", instanceIDEnvVar, got, "2")
+		}
+		if len(container.EnvFrom) != 1 {
+			t.Errorf("expected runner.envFrom to be preserved, got: %v", container.EnvFrom)
+		}
+	})
+}
+
+// envValue returns the effective value of name, which is the last occurrence,
+// matching how Kubernetes resolves a duplicated env var name.
+func envValue(env []corev1.EnvVar, name string) string {
+	value := ""
+	for _, ev := range env {
+		if ev.Name == name {
+			value = ev.Value
+		}
+	}
+	return value
 }

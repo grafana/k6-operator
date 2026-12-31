@@ -124,6 +124,15 @@ func NewRunnerJob(tr *v1alpha1.TestRun, index int, sti *cloud.SecretTokenInfo) (
 	}
 	env = append(env, cloudEnvVars...)
 
+	// Reserved env var with this instance's index, so that user-supplied arguments
+	// can refer to it as $(INSTANCE_ID) and have kubelet expand it.
+	// It is added before Runner.Env on purpose: when a name is repeated, Kubernetes
+	// uses the last occurrence, so a user-defined INSTANCE_ID keeps its own value.
+	env = append(env, corev1.EnvVar{
+		Name:  instanceIDEnvVar,
+		Value: strconv.Itoa(index),
+	})
+
 	env = append(env, tr.GetSpec().Runner.Env...)
 
 	volumes := script.Volume()

@@ -385,3 +385,20 @@ func Test_InitializerScuttle(t *testing.T) {
 		t.Errorf("initializer command diff: %v", diff)
 	}
 }
+
+func Test_NewInitializerJob_InstanceIDEnvVar(t *testing.T) {
+	k6 := defaultTestRunForInitializer()
+
+	job, err := NewInitializerJob(k6, nil)
+	if err != nil {
+		t.Fatalf("NewInitializerJob errored: %v", err)
+	}
+
+	container := job.Spec.Template.Spec.Containers[0]
+
+	for _, ev := range container.Env {
+		if ev.Name == instanceIDEnvVar {
+			t.Errorf("initializer should not define %s, got: %v", instanceIDEnvVar, container.Env)
+		}
+	}
+}

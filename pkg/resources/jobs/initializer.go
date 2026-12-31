@@ -71,6 +71,8 @@ func NewInitializerJob(k6 *v1alpha1.TestRun, archiveArgs []string) (*batchv1.Job
 	command := append(istioCommand,
 		newInitializerCommand(scriptName, archiveName, k6.GetSpec().Initializer.Env, archiveArgs, k6.GetSpec().NeedsShellCmd())...)
 
+	// NOTE: instanceIDEnvVar is deliberately not set here: the initializer only
+	// runs the init context, not the test, and it can be disabled altogether.
 	env := append(newIstioEnvVar(k6.GetSpec().Scuttle, istioEnabled), k6.GetSpec().Initializer.Env...)
 
 	volumes := script.Volume()

@@ -10,6 +10,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+// instanceIDEnvVar is the name of the reserved environment variable that carries
+// the index of a runner, numbered from 1. It is not set on the initializer.
+const instanceIDEnvVar = "INSTANCE_ID"
+
 func newLabels(name string) map[string]string {
 	return map[string]string{
 		"app":   "k6",

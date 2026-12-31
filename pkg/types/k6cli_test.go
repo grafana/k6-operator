@@ -154,6 +154,22 @@ func Test_ParseCLI(t *testing.T) {
 			true,
 		},
 		{
+			"SkipSummaryExport",
+			[]string{"--vus", "10", "--summary-export", "/summaries/summary-$(INSTANCE_ID).json", "--duration", "5s"},
+			CLI{
+				ArchiveArgs: []string{"--vus", "10", "--duration", "5s"},
+			},
+			false,
+		},
+		{
+			"SkipSummaryExportEquals",
+			[]string{"--vus", "10", "--summary-export=/summaries/summary-$(INSTANCE_ID).json", "--duration", "5s"},
+			CLI{
+				ArchiveArgs: []string{"--vus", "10", "--duration", "5s"},
+			},
+			false,
+		},
+		{
 			"SkipBlockHostnamesEquals",
 			[]string{"--vus", "10", `--block-hostnames="google.com"`, "--duration", "5s"},
 			CLI{
