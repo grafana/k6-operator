@@ -118,7 +118,7 @@ jobs:
     needs:
       - decide
       - generate-chart-schema
-    uses: grafana/helm-charts/.github/workflows/update-helm-repo.yaml@29fb9c2a883bea6526684fdc1a3bb7e385fba790 # main
+    uses: grafana/helm-charts/.github/workflows/update-helm-repo.yaml@85103f9fd6886396af7e4f99ef6ea7fd63bcedc6 # main
     with:
       charts_dir: charts
       cr_configfile: charts/cr.yaml
